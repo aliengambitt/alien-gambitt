@@ -1,0 +1,311 @@
+--[[
+ALIEN GAMBIT V2 - NEON GREEN UI FOUNDATION
+Android / Delta-oriented Roblox Lua UI prototype.
+
+This build intentionally contains the multi-page interface, theme, navigation,
+status indicators, and emergency stop only. Game-specific automation is not
+wired in; each control is a clearly marked placeholder until its behavior is
+implemented and tested against the game's supported interface.
+]]
+
+if _G.ALIEN_GAMBIT_V2 then
+    pcall(function()
+        _G.ALIEN_GAMBIT_V2:Destroy()
+    end)
+end
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local player = Players.LocalPlayer
+local playerGui = player:WaitForChild("PlayerGui")
+
+local GREEN = Color3.fromRGB(70, 255, 120)
+local GREEN_DARK = Color3.fromRGB(20, 110, 55)
+local BG = Color3.fromRGB(8, 12, 10)
+local PANEL = Color3.fromRGB(15, 23, 18)
+local PANEL2 = Color3.fromRGB(21, 32, 25)
+local TEXT = Color3.fromRGB(230, 255, 236)
+local MUTED = Color3.fromRGB(130, 165, 140)
+local RED = Color3.fromRGB(255, 75, 75)
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "AlienGambitV2"
+gui.ResetOnSpawn = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = playerGui
+_G.ALIEN_GAMBIT_V2 = gui
+
+local function corner(obj, radius)
+    local c = Instance.new("UICorner")
+    c.CornerRadius = UDim.new(0, radius or 10)
+    c.Parent = obj
+end
+
+local function stroke(obj, color, thickness, transparency)
+    local s = Instance.new("UIStroke")
+    s.Color = color or GREEN
+    s.Thickness = thickness or 1
+    s.Transparency = transparency or 0
+    s.Parent = obj
+end
+
+local function label(parent, text, size, color, font)
+    local l = Instance.new("TextLabel")
+    l.BackgroundTransparency = 1
+    l.Text = text
+    l.TextColor3 = color or TEXT
+    l.TextSize = size or 14
+    l.Font = font or Enum.Font.Gotham
+    l.TextXAlignment = Enum.TextXAlignment.Left
+    l.Parent = parent
+    return l
+end
+
+local function button(parent, text, height)
+    local b = Instance.new("TextButton")
+    b.Size = UDim2.new(1, 0, 0, height or 38)
+    b.BackgroundColor3 = PANEL2
+    b.Text = text
+    b.TextColor3 = TEXT
+    b.TextSize = 13
+    b.Font = Enum.Font.GothamSemibold
+    b.AutoButtonColor = false
+    b.Parent = parent
+    corner(b, 8)
+    stroke(b, GREEN_DARK, 1, 0.15)
+    b.MouseEnter:Connect(function()
+        TweenService:Create(b, TweenInfo.new(0.12), {BackgroundColor3 = Color3.fromRGB(28, 55, 36)}):Play()
+    end)
+    b.MouseLeave:Connect(function()
+        TweenService:Create(b, TweenInfo.new(0.12), {BackgroundColor3 = PANEL2}):Play()
+    end)
+    return b
+end
+
+-- Single-corner alien launcher
+local launcher = Instance.new("TextButton")
+launcher.Name = "AlienLauncher"
+launcher.Size = UDim2.fromOffset(48, 48)
+launcher.Position = UDim2.new(0, 12, 0, 12)
+launcher.BackgroundColor3 = BG
+launcher.Text = "👽"
+launcher.TextSize = 25
+launcher.Font = Enum.Font.GothamBold
+launcher.TextColor3 = GREEN
+launcher.Parent = gui
+corner(launcher, 14)
+stroke(launcher, GREEN, 2, 0)
+
+local main = Instance.new("Frame")
+main.Name = "Main"
+main.Size = UDim2.new(0.88, 0, 0.78, 0)
+main.Position = UDim2.new(0.06, 0, 0.12, 0)
+main.BackgroundColor3 = BG
+main.Parent = gui
+corner(main, 14)
+stroke(main, GREEN, 1.5, 0.05)
+
+local sizeConstraint = Instance.new("UISizeConstraint")
+sizeConstraint.MinSize = Vector2.new(285, 330)
+sizeConstraint.MaxSize = Vector2.new(620, 620)
+sizeConstraint.Parent = main
+
+local top = Instance.new("Frame")
+top.Size = UDim2.new(1, 0, 0, 54)
+top.BackgroundColor3 = PANEL
+top.Parent = main
+corner(top, 14)
+
+local title = label(top, "ALIEN GAMBIT  //  V2", 16, GREEN, Enum.Font.GothamBlack)
+title.Position = UDim2.fromOffset(14, 7)
+title.Size = UDim2.new(1, -65, 0, 22)
+
+local subtitle = label(top, "NEON GREEN EDITION  •  ANDROID UI TEST", 9, MUTED)
+subtitle.Position = UDim2.fromOffset(15, 30)
+subtitle.Size = UDim2.new(1, -65, 0, 14)
+
+local close = button(top, "×", 32)
+close.Size = UDim2.fromOffset(32, 32)
+close.Position = UDim2.new(1, -42, 0, 11)
+close.TextSize = 20
+close.MouseButton1Click:Connect(function() main.Visible = false end)
+
+local sidebar = Instance.new("ScrollingFrame")
+sidebar.Name = "Pages"
+sidebar.Position = UDim2.fromOffset(10, 64)
+sidebar.Size = UDim2.new(0, 104, 1, -75)
+sidebar.BackgroundColor3 = PANEL
+sidebar.BorderSizePixel = 0
+sidebar.ScrollBarThickness = 2
+sidebar.ScrollBarImageColor3 = GREEN
+sidebar.CanvasSize = UDim2.new(0, 0, 0, 0)
+sidebar.Parent = main
+corner(sidebar, 10)
+
+local sideLayout = Instance.new("UIListLayout")
+sideLayout.Padding = UDim.new(0, 6)
+sideLayout.SortOrder = Enum.SortOrder.LayoutOrder
+sideLayout.Parent = sidebar
+sideLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    sidebar.CanvasSize = UDim2.new(0, 0, 0, sideLayout.AbsoluteContentSize.Y + 12)
+end)
+local sidePad = Instance.new("UIPadding")
+sidePad.PaddingTop = UDim.new(0, 8)
+sidePad.PaddingLeft = UDim.new(0, 7)
+sidePad.PaddingRight = UDim.new(0, 7)
+sidePad.Parent = sidebar
+
+local content = Instance.new("Frame")
+content.Position = UDim2.new(0, 124, 0, 64)
+content.Size = UDim2.new(1, -134, 1, -75)
+content.BackgroundTransparency = 1
+content.Parent = main
+
+local pageTitle = label(content, "LOBBY", 18, GREEN, Enum.Font.GothamBlack)
+pageTitle.Size = UDim2.new(1, 0, 0, 28)
+
+local pageHint = label(content, "Choose a section from the left.", 11, MUTED)
+pageHint.Position = UDim2.fromOffset(0, 28)
+pageHint.Size = UDim2.new(1, 0, 0, 20)
+
+local list = Instance.new("ScrollingFrame")
+list.Position = UDim2.fromOffset(0, 55)
+list.Size = UDim2.new(1, 0, 1, -55)
+list.BackgroundTransparency = 1
+list.BorderSizePixel = 0
+list.ScrollBarThickness = 3
+list.ScrollBarImageColor3 = GREEN
+list.CanvasSize = UDim2.new(0, 0, 0, 0)
+list.Parent = content
+
+local listLayout = Instance.new("UIListLayout")
+listLayout.Padding = UDim.new(0, 8)
+listLayout.SortOrder = Enum.SortOrder.LayoutOrder
+listLayout.Parent = list
+listLayout:GetPropertyChangedSignal("AbsoluteContentSize"):Connect(function()
+    list.CanvasSize = UDim2.new(0, 0, 0, listLayout.AbsoluteContentSize.Y + 12)
+end)
+
+local pages = {
+    Lobby = {
+        "Auto Join  •  PLANNED",
+        "Map Selection  •  PLANNED",
+        "Difficulty Selection  •  PLANNED",
+        "Auto Start  •  PLANNED",
+        "Summon Manager  •  PLANNED",
+    },
+    Match = {
+        "Auto Vote Difficulty  •  PLANNED",
+        "Auto Skip Waves  •  PLANNED",
+        "Wave Stop Limit  •  PLANNED",
+        "Auto Speed  •  PLANNED",
+        "Tower Sell Rules  •  PLANNED",
+        "Auto Replay  •  PLANNED",
+    },
+    ["Auto Play"] = {
+        "Farming Preset  •  PLANNED",
+        "Challenge Preset  •  PLANNED",
+        "Custom Preset  •  PLANNED",
+        "Configuration Save/Load  •  PLANNED",
+    },
+    Macros = {
+        "Start Recording  •  UI PLACEHOLDER",
+        "Stop Recording  •  UI PLACEHOLDER",
+        "Save Macro  •  UI PLACEHOLDER",
+        "Load Macro  •  UI PLACEHOLDER",
+        "Playback Macro  •  UI PLACEHOLDER",
+        "Import / Export  •  PLANNED",
+    },
+    Webhook = {
+        "Match Notifications  •  PLANNED",
+        "Session Summary  •  PLANNED",
+        "Webhook Setup  •  PLANNED",
+    },
+    Misc = {
+        "FPS Display  •  PLANNED",
+        "Anti-AFK  •  PLANNED",
+        "Rejoin Helper  •  PLANNED",
+        "Emergency Stop  •  ACTIVE",
+    },
+    ["UI Settings"] = {
+        "Neon Green Theme  •  ACTIVE",
+        "Compact Layout  •  PLANNED",
+        "UI Scale  •  PLANNED",
+        "Hide / Show Hub  •  ACTIVE",
+    },
+    Info = {
+        "Version: V2 FOUNDATION",
+        "Platform target: Android",
+        "Executor target: Delta",
+        "Status: GUI TEST BUILD",
+        "Game automation: NOT CONNECTED",
+    },
+}
+
+local currentPage = nil
+local function clearContent()
+    for _, child in ipairs(list:GetChildren()) do
+        if child:IsA("GuiObject") and child ~= listLayout then child:Destroy() end
+    end
+end
+
+local function showPage(name)
+    currentPage = name
+    pageTitle.Text = string.upper(name)
+    pageHint.Text = "ALIEN GAMBIT  /  " .. string.upper(name)
+    clearContent()
+    for _, item in ipairs(pages[name] or {}) do
+        local b = button(list, item, 40)
+        b.TextXAlignment = Enum.TextXAlignment.Left
+        b.Text = "   " .. item
+        b.MouseButton1Click:Connect(function()
+            if item:find("Emergency Stop") then
+                pageHint.Text = "EMERGENCY STOP: no automation is connected in this build."
+                b.Text = "   EMERGENCY STOP  •  READY"
+            else
+                pageHint.Text = item .. " — placeholder; not connected yet."
+            end
+        end)
+    end
+end
+
+local order = {"Lobby", "Match", "Auto Play", "Macros", "Webhook", "Misc", "UI Settings", "Info"}
+for i, name in ipairs(order) do
+    local b = button(sidebar, name, 34)
+    b.LayoutOrder = i
+    b.TextSize = 11
+    b.MouseButton1Click:Connect(function() showPage(name) end)
+end
+
+launcher.MouseButton1Click:Connect(function()
+    main.Visible = not main.Visible
+end)
+
+-- Drag window using touch or mouse on the title bar
+local dragging, dragInput, dragStart, startPos
+top.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        dragging = true
+        dragStart = input.Position
+        startPos = main.Position
+        input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then dragging = false end
+        end)
+    end
+end)
+top.InputChanged:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch then
+        dragInput = input
+    end
+end)
+UserInputService.InputChanged:Connect(function(input)
+    if dragging and input == dragInput then
+        local delta = input.Position - dragStart
+        main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
+                                  startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+    end
+end)
+
+showPage("Lobby")
+print("[ALIEN GAMBIT V2] Neon UI foundation loaded. Game automation is not connected.")
