@@ -1,0 +1,980 @@
+--[[
+ALIEN GAMBIT V4 - UNIFIED TEST BUILD\nDerived from the project's V2 source; macro data schema retained for compatibility.
+Roblox Garden Tower Defense | Android-first UI
+
+V4 CHANGES:
+- Added Info tab with ALIEN GAMBIT / ChatGPT credits.
+- No Webhook tab, Import Macro control, or Auto Summon control is included.
+- Existing V3 recorder, intelligence, and wave-monitor code is retained.
+
+INCLUDED:
+- Manual Smart Macro Recorder (Place / Upgrade / Sell / Note)
+- Captured world coordinates and action timestamps
+- Optional unit name, upgrade level, and cost notes
+- Save / Load / Delete macro data (executor filesystem API dependent)
+- User-triggered VISUAL-ONLY playback markers
+- Searchable starter Unit Intelligence database
+- Searchable Map Intelligence database
+- Wave counter observer, wave interval timer, enemy-count observer
+- Visible Auto-Skip state observer + manual exact-time marker
+- Session event log and optional JSON export
+
+SAFETY / SCOPE:
+- No auto-play, auto-summon, auto-place, auto-upgrade, auto-skip, auto-vote,
+  auto-join, or game remote calls.
+- Macro playback only displays local visual markers. It does not perform game actions.
+- Wave monitor is read-only. It does not toggle Auto-Skip.
+- UI scanning is generic. Game UI text/layout changes may require a detection adapter.
+- Unknown database values are intentionally shown as "Not listed".
+]]
+
+repeat task.wait() until game:IsLoaded()
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local StarterGui = game:GetService("StarterGui")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+--// CONFIG
+local ROOT = "AlienGambit"
+local MACRO_FILE = ROOT .. "/macros_v2.json"
+local WAVE_FILE = ROOT .. "/wave_history_v2.json"
+local APP_NAME = "AlienGambitV4"
+
+local GREEN = Color3.fromRGB(105, 255, 125)
+local BG = Color3.fromRGB(13, 20, 16)
+local CARD = Color3.fromRGB(23, 33, 27)
+local CARD_ACTIVE = Color3.fromRGB(35, 78, 44)
+local WHITE = Color3.fromRGB(235, 245, 236)
+local MUTED = Color3.fromRGB(157, 178, 162)
+local RED = Color3.fromRGB(160, 58, 62)
+local AMBER = Color3.fromRGB(255, 204, 105)
+
+local function notify(message)
+    pcall(function()
+        StarterGui:SetCore("SendNotification", {
+            Title = "ALIEN GAMBIT V4",
+            Text = tostring(message),
+            Duration = 3
+        })
+    end)
+end
+
+local function hasFileAPI()
+    return type(writefile) == "function"
+        and type(readfile) == "function"
+        and type(isfile) == "function"
+        and type(makefolder) == "function"
+end
+
+local function ensureFolder()
+    if not hasFileAPI() then return false end
+    local ok = pcall(function()
+        if type(isfolder) == "function" then
+            if not isfolder(ROOT) then makefolder(ROOT) end
+        else
+            makefolder(ROOT)
+        end
+    end)
+    return ok
+end
+
+local function readJson(path)
+    if not hasFileAPI() then return nil, "Filesystem API unavailable" end
+    ensureFolder()
+    if not isfile(path) then return nil, "File does not exist" end
+    local ok, result = pcall(function()
+        return HttpService:JSONDecode(readfile(path))
+    end)
+    if not ok or type(result) ~= "table" then
+        return nil, "File is unreadable or invalid JSON"
+    end
+    return result
+end
+
+local function writeJson(path, data)
+    if not hasFileAPI() then return false, "Filesystem API unavailable" end
+    if not ensureFolder() then return false, "Could not create data folder" end
+    local ok, err = pcall(function()
+        writefile(path, HttpService:JSONEncode(data))
+    end)
+    if not ok then return false, tostring(err) end
+    return true
+end
+
+local function fmt(value)
+    if value == nil then return "Not listed" end
+    if type(value) == "number" then
+        local s = tostring(math.floor(value))
+        local out = s:reverse():gsub("(%d%d%d)", "%1,"):reverse()
+        if out:sub(1, 1) == "," then out = out:sub(2) end
+        return out
+    end
+    return tostring(value)
+end
+
+local function clockText(seconds)
+    if type(seconds) ~= "number" then return "--:--" end
+    local whole = math.max(0, math.floor(seconds))
+    return string.format("%02d:%02d", math.floor(whole / 60), whole % 60)
+end
+
+local function round(n)
+    return math.floor(n * 100 + 0.5) / 100
+end
+
+--// STARTER DATA
+-- This is a starter dataset, not a claim of complete roster coverage.
+local UNITS = {
+    {name="Toxileaf", rarity="Exclusive", role="Attack", dps=61000, maxCost=144500, cap=3},
+    {name="Clusterplant", rarity="Exclusive", role="Attack", dps=48100, maxCost=67500, cap=3},
+    {name="Bouncebloom", rarity="Exclusive", role="Attack", dps=35417, maxCost=85050, cap=3},
+    {name="Orbarrage Bloom", rarity="Exclusive", role="Attack / AOE", dps=24512, maxCost=225000, cap=1},
+    {name="Sprinklord", rarity="Exclusive", role="Attack / AOE", dps=24063, maxCost=246000, cap=1},
+    {name="Grim Gardener", rarity="Godly", role="Attack", dps=30000, maxCost=270031, cap=1},
+    {name="Scopeleaf", rarity="Exclusive", role="Attack", dps=23363, maxCost=241571, cap=1},
+    {name="Bubble Coral", rarity="Rare", role="Attack", dps=150, maxCost=10550, cap=5},
+    {name="Eggapult Plant", rarity="Uncommon", role="Attack", dps=150, maxCost=5700, cap="No cap"},
+    {name="Bamboo", rarity="Rare", role="Attack", dps=149, maxCost=5200, cap="No cap"},
+    {name="Potato", rarity="Uncommon", role="Attack", dps=137, maxCost=3400, cap="No cap"},
+    {name="Fruit Molotov", rarity="Epic", role="Attack", dps=133, maxCost=6800, cap="No cap"},
+    {name="Cyberstem", rarity="Common", role="Attack", dps=130, maxCost=2950, cap=5},
+    {name="Lumberjack", rarity="Common", role="Attack", dps=100, maxCost=2900, cap=10},
+    {name="Rainbow Baby Carrots", rarity="Exclusive", role="Attack", dps=128, maxCost=7150, cap="No cap"},
+    {name="Cloudstem", rarity="Common", role="Attack", dps=140, maxCost=9850, cap=4},
+    {name="Aloe Vera", rarity="Uncommon", role="Attack", dps=123, maxCost=4400, cap="No cap"},
+    {name="Daisy", rarity="Uncommon", role="Attack", dps=123, maxCost=2600, cap="No cap"},
+    {name="Durian", rarity="Rare", role="Attack", dps=120, maxCost=12500, cap="No cap"},
+    {name="Pine Tree", rarity="Common", role="Attack", dps=120, maxCost=4350, cap="No cap"},
+    {name="Arc Alienstalk", rarity="Uncommon", role="Attack", dps=119, maxCost=4200, cap=5},
+    {name="Rainbow Mushroom", rarity="Exclusive", role="Attack / AOE", dps=90, maxCost=5400, cap="No cap"},
+    {name="Sawflower", rarity="Common", role="Attack", dps=113, maxCost=2550, cap="No cap"},
+    {name="Gnome", rarity="Uncommon", role="Attack", dps=105, maxCost=2410, cap="No cap"},
+    {name="Chocopuddle Petal", rarity="Uncommon", role="Attack", dps=101, maxCost=7250, cap=5},
+    {name="Onion", rarity="Common", role="Attack", dps=50, maxCost=1700, cap="No cap"},
+    {name="Fan Flower", rarity="Legendary", role="Attack", dps=40, maxCost=12500, cap=5},
+    {name="Tomato", rarity="Common", role="Attack", dps=31, maxCost=1250, cap="No cap"},
+    {name="Money Tree", rarity="Rare", role="Farm", dps=nil, maxCost=nil, cap=nil},
+    {name="Sunflower", rarity="Legendary", role="Farm", dps=nil, maxCost=nil, cap=nil},
+    {name="Tiki Tower", rarity="Godly", role="Attack", dps=2500, maxCost=nil, cap=nil,
+        note="Reference stats available in prior starter guide; full upgrade table not bundled."},
+    {name="Seed Mech", rarity="Godly", role="Attack", dps=2667, maxCost=nil, cap=nil,
+        note="Reference stats available in prior starter guide; full upgrade table not bundled."},
+}
+
+local MAPS = {
+    {name="Farm Frenzy", waves="15 base waves"},
+    {name="Space Showdown", waves="20 base waves"},
+    {name="Tropical Takedown", waves="15 base waves"},
+    {name="Radioactive Rampage", waves="15 base waves"},
+    {name="Garden Grind", waves="20 base waves"},
+    {name="Dojo Dynasty", waves="20 base waves"},
+    {name="Graveyard Gauntlet", waves="15 base waves"},
+    {name="Winter Wonderland", waves="20 base waves"},
+    {name="Enchanted Encounter", waves="15 base waves"},
+    {name="Cave Clash", waves="Endless"},
+    {name="Aqua Ambush", waves="20 base waves"},
+    {name="Volcanic Vengeance", waves="15 base waves"},
+    {name="Fantasy Frontier", waves="15 base waves"},
+    {name="Maze Massacre", waves="20 listed waves"},
+}
+
+--// STATE
+local state = {
+    recording = false,
+    replaying = false,
+    captureArmed = false,
+    selectedAction = "Place",
+    startedAt = 0,
+    strategyName = "MyStrategy",
+    replaySpeed = 1,
+    events = {},
+    markers = {},
+    recorderLog = {},
+    waveLog = {},
+    waveStartedAt = nil,
+    lastWave = nil,
+    lastTotal = nil,
+    lastSkip = "UNKNOWN",
+    lastEnemyCount = nil,
+    lastBossSignature = nil,
+    lastEnemyLogAt = 0,
+    lastSkipChangeAt = nil,
+    sessionStartedAt = os.clock(),
+    running = true,
+}
+
+local function elapsed()
+    if state.recording then return math.max(0, os.clock() - state.startedAt) end
+    return 0
+end
+
+local function addRecorderLog(message)
+    table.insert(state.recorderLog, 1, string.format("[%s] %s", clockText(elapsed()), message))
+    while #state.recorderLog > 8 do table.remove(state.recorderLog) end
+end
+
+local function addWaveLog(message)
+    local entry = {
+        sessionTime = round(os.clock() - state.sessionStartedAt),
+        wallTime = os.date("%H:%M:%S"),
+        message = tostring(message),
+        wave = state.lastWave,
+        autoSkip = state.lastSkip,
+    }
+    table.insert(state.waveLog, 1, entry)
+    while #state.waveLog > 100 do table.remove(state.waveLog) end
+end
+
+--// GUI ROOT
+local oldGui = PlayerGui:FindFirstChild(APP_NAME)
+if oldGui then oldGui:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = APP_NAME
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = PlayerGui
+
+local main = Instance.new("Frame")
+main.Name = "Main"
+main.Size = UDim2.new(0, 360, 0, 540)
+main.Position = UDim2.new(0.5, -180, 0.5, -270)
+main.BackgroundColor3 = BG
+main.BorderSizePixel = 0
+main.Parent = gui
+Instance.new("UICorner", main).CornerRadius = UDim.new(0, 12)
+local mainStroke = Instance.new("UIStroke", main)
+mainStroke.Color = GREEN
+mainStroke.Thickness = 1.5
+
+local function label(parent, text, size, pos, textSize, color)
+    local obj = Instance.new("TextLabel")
+    obj.BackgroundTransparency = 1
+    obj.Size = size
+    obj.Position = pos
+    obj.Font = Enum.Font.Gotham
+    obj.Text = text
+    obj.TextSize = textSize or 12
+    obj.TextColor3 = color or WHITE
+    obj.TextXAlignment = Enum.TextXAlignment.Left
+    obj.TextYAlignment = Enum.TextYAlignment.Center
+    obj.Parent = parent
+    return obj
+end
+
+local function button(parent, text, size, pos, callback, color)
+    local obj = Instance.new("TextButton")
+    obj.Size = size
+    obj.Position = pos
+    obj.BackgroundColor3 = color or CARD
+    obj.BorderSizePixel = 0
+    obj.Text = text
+    obj.TextColor3 = WHITE
+    obj.Font = Enum.Font.GothamSemibold
+    obj.TextSize = 11
+    obj.AutoButtonColor = true
+    obj.Parent = parent
+    Instance.new("UICorner", obj).CornerRadius = UDim.new(0, 6)
+    if callback then obj.Activated:Connect(callback) end
+    return obj
+end
+
+local function textBox(parent, placeholder, size, pos, defaultText)
+    local obj = Instance.new("TextBox")
+    obj.Size = size
+    obj.Position = pos
+    obj.BackgroundColor3 = CARD
+    obj.BorderSizePixel = 0
+    obj.Text = defaultText or ""
+    obj.PlaceholderText = placeholder
+    obj.PlaceholderColor3 = MUTED
+    obj.TextColor3 = WHITE
+    obj.Font = Enum.Font.Gotham
+    obj.TextSize = 11
+    obj.ClearTextOnFocus = false
+    obj.Parent = parent
+    Instance.new("UICorner", obj).CornerRadius = UDim.new(0, 6)
+    return obj
+end
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 42)
+header.BackgroundColor3 = CARD
+header.BorderSizePixel = 0
+header.Parent = main
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 12)
+label(header, "ALIEN GAMBIT  //  V3", UDim2.new(1, -90, 1, 0),
+    UDim2.fromOffset(12, 0), 14, GREEN)
+local alienEmblem = Instance.new("TextLabel")
+alienEmblem.Name = "AlienEmblem"
+alienEmblem.Size = UDim2.fromOffset(28, 28)
+alienEmblem.Position = UDim2.new(1, -72, 0, 7)
+alienEmblem.BackgroundTransparency = 1
+alienEmblem.Text = "👽"
+alienEmblem.TextSize = 19
+alienEmblem.Font = Enum.Font.GothamBold
+alienEmblem.TextColor3 = GREEN
+alienEmblem.Parent = header
+local closeButton = button(header, "X", UDim2.fromOffset(30, 28),
+    UDim2.new(1, -38, 0, 7), function()
+        state.running = false
+        state.recording = false
+        state.replaying = false
+        for _, marker in ipairs(state.markers) do pcall(function() marker:Destroy() end) end
+        gui:Destroy()
+    end, RED)
+
+-- Drag support: touch and mouse.
+do
+    local dragging, dragStart, startPos
+    header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = main.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then dragging = false end
+            end)
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+local tabBar = Instance.new("Frame")
+tabBar.Size = UDim2.new(1, -16, 0, 34)
+tabBar.Position = UDim2.fromOffset(8, 49)
+tabBar.BackgroundTransparency = 1
+tabBar.Parent = main
+
+local content = Instance.new("Frame")
+content.Size = UDim2.new(1, -16, 1, -96)
+content.Position = UDim2.fromOffset(8, 89)
+content.BackgroundTransparency = 1
+content.Parent = main
+
+local pages = {}
+local function makePage(name)
+    local page = Instance.new("Frame")
+    page.Name = name
+    page.Size = UDim2.fromScale(1, 1)
+    page.BackgroundTransparency = 1
+    page.Visible = false
+    page.Parent = content
+    pages[name] = page
+    return page
+end
+
+local function showPage(name)
+    for pageName, page in pairs(pages) do page.Visible = (pageName == name) end
+    for _, child in ipairs(tabBar:GetChildren()) do
+        if child:IsA("TextButton") then
+            child.BackgroundColor3 = child.Name == name and CARD_ACTIVE or CARD
+        end
+    end
+end
+
+local tabNames = {"RECORDER", "UNITS", "MAPS", "WAVES", "INFO"}
+for index, name in ipairs(tabNames) do
+    local tab = button(tabBar, name, UDim2.new(0.2, -4, 1, 0),
+        UDim2.new((index - 1) * 0.2, (index - 1) * 4, 0, 0),
+        function() showPage(name) end, CARD)
+    tab.Name = name
+end
+
+--// RECORDER PAGE
+local recorder = makePage("RECORDER")
+local recStatus = label(recorder, "STATUS: IDLE", UDim2.new(1, -8, 0, 20),
+    UDim2.fromOffset(4, 0), 11, GREEN)
+local recCount = label(recorder, "Events: 0", UDim2.new(0.5, -4, 0, 18),
+    UDim2.fromOffset(4, 21), 10, MUTED)
+local recTime = label(recorder, "Elapsed: 00:00", UDim2.new(0.5, -4, 0, 18),
+    UDim2.new(0.5, 0, 0, 21), 10, MUTED)
+
+local unitNameBox = textBox(recorder, "Unit name (optional)", UDim2.new(1, -8, 0, 30),
+    UDim2.fromOffset(4, 45), "")
+local levelBox = textBox(recorder, "Upgrade level (optional)", UDim2.new(0.48, -4, 0, 28),
+    UDim2.fromOffset(4, 80), "")
+local costBox = textBox(recorder, "Upgrade cost (optional)", UDim2.new(0.48, -4, 0, 28),
+    UDim2.new(0.52, 0, 0, 80), "")
+local macroNameBox = textBox(recorder, "Macro name", UDim2.new(1, -8, 0, 28),
+    UDim2.fromOffset(4, 113), "MyStrategy")
+
+local captureHint = label(recorder, "Choose an event, then tap its world location.",
+    UDim2.new(1, -8, 0, 22), UDim2.fromOffset(4, 145), 9, MUTED)
+
+local function makeWorldPoint(screenPosition)
+    local camera = workspace.CurrentCamera
+    if not camera then return nil end
+    local ray = camera:ViewportPointToRay(screenPosition.X, screenPosition.Y)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    if LocalPlayer.Character then params.FilterDescendantsInstances = {LocalPlayer.Character} end
+    local result = workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
+    return result and result.Position or nil
+end
+
+local function refreshRecorder()
+    recStatus.Text = "STATUS: " .. (state.replaying and "VISUAL REPLAY" or
+        (state.recording and (state.captureArmed and "RECORDING / WAITING FOR TAP" or "RECORDING") or "IDLE"))
+    recCount.Text = "Events: " .. tostring(#state.events)
+    recTime.Text = "Elapsed: " .. clockText(state.recording and (os.clock() - state.startedAt) or 0)
+end
+
+local function addMacroEvent(action, point)
+    if not state.recording then notify("Start recording first."); return end
+    local event = {
+        action = action,
+        time = round(os.clock() - state.startedAt),
+        x = point and round(point.X) or nil,
+        y = point and round(point.Y) or nil,
+        z = point and round(point.Z) or nil,
+        unit = unitNameBox.Text ~= "" and string.sub(unitNameBox.Text, 1, 50) or nil,
+        level = tonumber(levelBox.Text),
+        cost = tonumber(costBox.Text),
+    }
+    table.insert(state.events, event)
+    addRecorderLog(action .. (point and (" @ " .. string.format("%.1f, %.1f, %.1f", point.X, point.Y, point.Z)) or " (no position)"))
+    state.captureArmed = false
+    captureHint.Text = "Recorded " .. action .. ". Choose another event to continue."
+    refreshRecorder()
+end
+
+local function armAction(action)
+    if not state.recording then notify("Start recording first."); return end
+    state.selectedAction = action
+    state.captureArmed = true
+    captureHint.Text = "Tap the world to record: " .. action
+    refreshRecorder()
+end
+
+button(recorder, "START", UDim2.new(0.48, -4, 0, 32), UDim2.fromOffset(4, 174), function()
+    if state.replaying then notify("Stop visual replay first."); return end
+    state.events = {}
+    state.recorderLog = {}
+    state.startedAt = os.clock()
+    state.recording = true
+    state.captureArmed = false
+    addRecorderLog("Recording started")
+    refreshRecorder()
+end, CARD_ACTIVE)
+
+button(recorder, "STOP", UDim2.new(0.48, -4, 0, 32), UDim2.new(0.52, 0, 0, 174), function()
+    state.recording = false
+    state.captureArmed = false
+    addRecorderLog("Recording stopped")
+    refreshRecorder()
+end, RED)
+
+local actions = {"PLACE", "UPGRADE", "SELL", "NOTE"}
+for index, action in ipairs(actions) do
+    button(recorder, action, UDim2.new(0.24, -3, 0, 30),
+        UDim2.new((index - 1) * 0.25, (index - 1) * 4, 0, 213),
+        function() armAction(action:sub(1,1) .. action:sub(2):lower()) end)
+end
+
+local function loadMacros()
+    local db, err = readJson(MACRO_FILE)
+    if not db then return {}, err end
+    if type(db.macros) == "table" then return db.macros end
+    return db
+end
+
+local function saveMacros(macros)
+    return writeJson(MACRO_FILE, {schemaVersion=2, macros=macros})
+end
+
+button(recorder, "SAVE", UDim2.new(0.31, -4, 0, 30), UDim2.fromOffset(4, 251), function()
+    if #state.events == 0 then notify("Nothing recorded yet."); return end
+    local name = macroNameBox.Text:gsub("^%s+", ""):gsub("%s+$", "")
+    if name == "" then name = "MyStrategy" end
+    local macros = loadMacros()
+    macros[name] = {
+        version = 2,
+        savedAt = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+        events = state.events
+    }
+    local ok, err = saveMacros(macros)
+    notify(ok and ("Saved macro: " .. name) or ("Save failed: " .. tostring(err)))
+end, CARD_ACTIVE)
+
+button(recorder, "LOAD", UDim2.new(0.31, -4, 0, 30), UDim2.new(0.345, 0, 0, 251), function()
+    local name = macroNameBox.Text
+    local macros, err = loadMacros()
+    if err then notify(err); return end
+    local entry = macros[name]
+    if type(entry) ~= "table" or type(entry.events) ~= "table" then notify("Macro not found."); return end
+    local valid = {}
+    for _, event in ipairs(entry.events) do
+        if type(event) == "table" and type(event.action) == "string" and type(event.time) == "number" then
+            table.insert(valid, event)
+        end
+    end
+    state.events = valid
+    state.recording = false
+    state.captureArmed = false
+    addRecorderLog("Loaded " .. name)
+    refreshRecorder()
+    notify("Loaded " .. tostring(#valid) .. " valid events.")
+end)
+
+button(recorder, "DELETE", UDim2.new(0.31, -4, 0, 30), UDim2.new(0.69, 0, 0, 251), function()
+    local name = macroNameBox.Text
+    local macros, err = loadMacros()
+    if err then notify(err); return end
+    if macros[name] == nil then notify("Macro not found."); return end
+    macros[name] = nil
+    local ok, saveErr = saveMacros(macros)
+    notify(ok and "Macro deleted." or ("Delete failed: " .. tostring(saveErr)))
+end, RED)
+
+local speedButton
+speedButton = button(recorder, "PLAYBACK SPEED: 1x", UDim2.new(0.48, -4, 0, 29),
+    UDim2.fromOffset(4, 288), function()
+        local speeds = {0.5, 1, 1.5, 2}
+        local index = 1
+        for i, speed in ipairs(speeds) do if speed == state.replaySpeed then index = i end end
+        state.replaySpeed = speeds[index % #speeds + 1]
+        speedButton.Text = "PLAYBACK SPEED: " .. tostring(state.replaySpeed) .. "x"
+    end)
+
+local function clearMarkers()
+    for _, marker in ipairs(state.markers) do pcall(function() marker:Destroy() end) end
+    table.clear(state.markers)
+end
+
+local function createMarker(position, text)
+    local part = Instance.new("Part")
+    part.Name = "AGV3_VisualWaypoint"
+    part.Shape = Enum.PartType.Ball
+    part.Size = Vector3.new(1.1, 1.1, 1.1)
+    part.Anchored = true
+    part.CanCollide = false
+    part.CanTouch = false
+    part.CanQuery = false
+    part.Material = Enum.Material.Neon
+    part.Color = GREEN
+    part.Transparency = 0.15
+    part.Position = position + Vector3.new(0, 1.5, 0)
+    part.Parent = workspace
+    local billboard = Instance.new("BillboardGui")
+    billboard.Size = UDim2.fromOffset(130, 28)
+    billboard.StudsOffset = Vector3.new(0, 1.2, 0)
+    billboard.AlwaysOnTop = true
+    billboard.Parent = part
+    local txt = Instance.new("TextLabel")
+    txt.Size = UDim2.fromScale(1, 1)
+    txt.BackgroundTransparency = 1
+    txt.Text = text
+    txt.TextColor3 = WHITE
+    txt.TextStrokeTransparency = 0.2
+    txt.Font = Enum.Font.GothamBold
+    txt.TextSize = 11
+    txt.Parent = billboard
+    table.insert(state.markers, part)
+end
+
+button(recorder, "VISUAL PLAY", UDim2.new(0.48, -4, 0, 29),
+    UDim2.new(0.52, 0, 0, 288), function()
+        if state.recording or state.replaying then notify("Stop recording/replay first."); return end
+        if #state.events == 0 then notify("No macro events."); return end
+        state.replaying = true
+        clearMarkers()
+        refreshRecorder()
+        task.spawn(function()
+            local previous = 0
+            for index, event in ipairs(state.events) do
+                if not state.replaying or not gui.Parent then break end
+                local eventTime = tonumber(event.time) or previous
+                task.wait(math.max(0, eventTime - previous) / state.replaySpeed)
+                if not state.replaying then break end
+                if type(event.x) == "number" and type(event.y) == "number" and type(event.z) == "number" then
+                    createMarker(Vector3.new(event.x, event.y, event.z),
+                        tostring(index) .. " " .. tostring(event.action))
+                end
+                previous = eventTime
+            end
+            if state.replaying then notify("Visual-only playback finished.") end
+            state.replaying = false
+            refreshRecorder()
+        end)
+    end, CARD_ACTIVE)
+
+button(recorder, "STOP VISUALS / CLEAR MARKERS", UDim2.new(1, -8, 0, 28),
+    UDim2.fromOffset(4, 323), function()
+        state.replaying = false
+        clearMarkers()
+        refreshRecorder()
+        notify("Visual playback stopped; markers cleared.")
+    end, RED)
+
+local recLog = Instance.new("TextLabel")
+recLog.Size = UDim2.new(1, -8, 0, 90)
+recLog.Position = UDim2.fromOffset(4, 357)
+recLog.BackgroundColor3 = CARD
+recLog.BorderSizePixel = 0
+recLog.Text = "Recorder log will appear here."
+recLog.TextColor3 = MUTED
+recLog.Font = Enum.Font.Gotham
+recLog.TextSize = 9
+recLog.TextWrapped = true
+recLog.TextXAlignment = Enum.TextXAlignment.Left
+recLog.TextYAlignment = Enum.TextYAlignment.Top
+recLog.Parent = recorder
+Instance.new("UICorner", recLog).CornerRadius = UDim.new(0, 6)
+
+local function refreshRecLog()
+    recLog.Text = table.concat(state.recorderLog, "\n")
+    refreshRecorder()
+end
+
+--// INTELLIGENCE PAGE FACTORY
+local function makeDatabasePage(page, data, kind)
+    local search = textBox(page, "Search " .. string.lower(kind) .. "...",
+        UDim2.new(1, -8, 0, 30), UDim2.fromOffset(4, 2), "")
+    local list = Instance.new("ScrollingFrame")
+    list.Size = UDim2.new(1, -8, 0, 235)
+    list.Position = UDim2.fromOffset(4, 38)
+    list.BackgroundColor3 = CARD
+    list.BorderSizePixel = 0
+    list.ScrollBarThickness = 4
+    list.CanvasSize = UDim2.new()
+    list.Parent = page
+    Instance.new("UICorner", list).CornerRadius = UDim.new(0, 6)
+    local layout = Instance.new("UIListLayout")
+    layout.Padding = UDim.new(0, 3)
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.Parent = list
+    local padding = Instance.new("UIPadding", list)
+    padding.PaddingTop = UDim.new(0, 5)
+    padding.PaddingLeft = UDim.new(0, 5)
+    padding.PaddingRight = UDim.new(0, 5)
+
+    local detail = Instance.new("TextLabel")
+    detail.Size = UDim2.new(1, -8, 0, 145)
+    detail.Position = UDim2.fromOffset(4, 280)
+    detail.BackgroundColor3 = CARD
+    detail.BorderSizePixel = 0
+    detail.Text = "Select an entry to view available information."
+    detail.TextColor3 = WHITE
+    detail.Font = Enum.Font.Gotham
+    detail.TextSize = 10
+    detail.TextWrapped = true
+    detail.TextXAlignment = Enum.TextXAlignment.Left
+    detail.TextYAlignment = Enum.TextYAlignment.Top
+    detail.Parent = page
+    Instance.new("UICorner", detail).CornerRadius = UDim.new(0, 6)
+    local dp = Instance.new("UIPadding", detail)
+    dp.PaddingTop = UDim.new(0, 7)
+    dp.PaddingLeft = UDim.new(0, 8)
+    dp.PaddingRight = UDim.new(0, 8)
+
+    local function render()
+        for _, child in ipairs(list:GetChildren()) do
+            if child:IsA("TextButton") then child:Destroy() end
+        end
+        local q = string.lower(search.Text or "")
+        local count = 0
+        for _, item in ipairs(data) do
+            local extra = kind == "UNITS" and ((item.rarity or "") .. " " .. (item.role or "")) or (item.waves or "")
+            local hay = string.lower(item.name .. " " .. extra)
+            if q == "" or string.find(hay, q, 1, true) then
+                count += 1
+                local rowText = kind == "UNITS"
+                    and (item.name .. "  •  " .. (item.rarity or "Unknown"))
+                    or (item.name .. "  •  " .. (item.waves or "Wave data unavailable"))
+                local row = button(list, rowText, UDim2.new(1, -4, 0, 29),
+                    UDim2.new(0, 0, 0, 0), function()
+                        if kind == "UNITS" then
+                            detail.Text = string.format(
+                                "%s\nRarity: %s\nRole: %s\nMax-level DPS: %s\nCash to max: %s\nPlacement cap: %s\n%s",
+                                item.name, item.rarity or "Not listed", item.role or "Not listed",
+                                fmt(item.dps), fmt(item.maxCost), fmt(item.cap),
+                                item.note or "Attack speed, range, abilities, strengths, weaknesses and per-level costs: Not listed in this starter dataset."
+                            )
+                        else
+                            detail.Text = item.name .. "\nWave count: " .. (item.waves or "Not listed") ..
+                                "\nMap layout and enemy path information can be added to this entry when the map data is available."
+                        end
+                    end)
+                row.LayoutOrder = count
+                row.TextXAlignment = Enum.TextXAlignment.Left
+                row.TextSize = 10
+            end
+        end
+        list.CanvasSize = UDim2.new(0, 0, 0, layout.AbsoluteContentSize.Y + 12)
+        if count == 0 then detail.Text = "No matching entries." end
+    end
+    search:GetPropertyChangedSignal("Text"):Connect(render)
+    render()
+end
+
+local unitPage = makePage("UNITS")
+makeDatabasePage(unitPage, UNITS, "UNITS")
+
+local mapPage = makePage("MAPS")
+makeDatabasePage(mapPage, MAPS, "MAPS")
+
+--// WAVE INTELLIGENCE PAGE
+local wavePage = makePage("WAVES")
+local waveValue = label(wavePage, "WAVE: -- / --", UDim2.new(1, -8, 0, 30),
+    UDim2.fromOffset(4, 0), 20, GREEN)
+local waveSub = label(wavePage, "Waiting for visible wave counter...", UDim2.new(1, -8, 0, 20),
+    UDim2.fromOffset(4, 30), 9, MUTED)
+local skipValue = label(wavePage, "AUTO-SKIP: UNKNOWN", UDim2.new(1, -8, 0, 24),
+    UDim2.fromOffset(4, 55), 14, AMBER)
+local enemyValue = label(wavePage, "ENEMIES: UNKNOWN  |  BOSS: UNKNOWN",
+    UDim2.new(1, -8, 0, 22), UDim2.fromOffset(4, 81), 10, WHITE)
+local intervalValue = label(wavePage, "LAST WAVE INTERVAL: --",
+    UDim2.new(1, -8, 0, 20), UDim2.fromOffset(4, 105), 10, MUTED)
+local skipTimeValue = label(wavePage, "LAST AUTO-SKIP CHANGE: --",
+    UDim2.new(1, -8, 0, 20), UDim2.fromOffset(4, 126), 10, MUTED)
+
+button(wavePage, "MARK AUTO-SKIP ACTIVATION", UDim2.new(1, -8, 0, 30),
+    UDim2.fromOffset(4, 151), function()
+        local stamp = os.clock() - state.sessionStartedAt
+        skipTimeValue.Text = "MANUAL SKIP MARK: " .. clockText(stamp)
+        addWaveLog("User marked Auto-Skip activation at " .. clockText(stamp))
+        notify("Manual Auto-Skip timestamp recorded.")
+    end, CARD_ACTIVE)
+
+button(wavePage, "SAVE WAVE LOG", UDim2.new(0.48, -4, 0, 28),
+    UDim2.fromOffset(4, 186), function()
+        local ok, err = writeJson(WAVE_FILE, {
+            schemaVersion=2,
+            savedAt=os.date("!%Y-%m-%dT%H:%M:%SZ"),
+            events=state.waveLog
+        })
+        notify(ok and "Wave log saved." or ("Wave log save failed: " .. tostring(err)))
+    end, CARD)
+
+local waveStatus = label(wavePage, "STATUS: SCANNING VISIBLE GAME UI",
+    UDim2.new(1, -8, 0, 18), UDim2.fromOffset(4, 218), 9, GREEN)
+local waveLogTitle = label(wavePage, "RECENT EVENTS",
+    UDim2.new(1, -8, 0, 18), UDim2.fromOffset(4, 239), 10, GREEN)
+
+local waveLogFrame = Instance.new("ScrollingFrame")
+waveLogFrame.Size = UDim2.new(1, -8, 0, 175)
+waveLogFrame.Position = UDim2.fromOffset(4, 260)
+waveLogFrame.BackgroundColor3 = CARD
+waveLogFrame.BorderSizePixel = 0
+waveLogFrame.ScrollBarThickness = 4
+waveLogFrame.CanvasSize = UDim2.new()
+waveLogFrame.Parent = wavePage
+Instance.new("UICorner", waveLogFrame).CornerRadius = UDim.new(0, 6)
+local waveLayout = Instance.new("UIListLayout")
+waveLayout.Padding = UDim.new(0, 2)
+waveLayout.Parent = waveLogFrame
+local wavePad = Instance.new("UIPadding", waveLogFrame)
+wavePad.PaddingTop = UDim.new(0, 4)
+wavePad.PaddingLeft = UDim.new(0, 5)
+wavePad.PaddingRight = UDim.new(0, 4)
+
+local function renderWaveLog()
+    for _, child in ipairs(waveLogFrame:GetChildren()) do
+        if child:IsA("TextLabel") then child:Destroy() end
+    end
+    for index, entry in ipairs(state.waveLog) do
+        local row = Instance.new("TextLabel")
+        row.BackgroundTransparency = 1
+        row.Size = UDim2.new(1, -4, 0, 17)
+        row.Font = Enum.Font.Gotham
+        row.TextSize = 9
+        row.TextColor3 = WHITE
+        row.TextXAlignment = Enum.TextXAlignment.Left
+        row.Text = tostring(entry.wallTime) .. "  " .. tostring(entry.message)
+        row.LayoutOrder = index
+        row.Parent = waveLogFrame
+    end
+    waveLogFrame.CanvasSize = UDim2.new(0, 0, 0, waveLayout.AbsoluteContentSize.Y + 8)
+end
+
+--// GENERIC UI OBSERVERS
+local function readWaveCounter()
+    for _, object in ipairs(PlayerGui:GetDescendants()) do
+        if object:IsA("TextLabel") or object:IsA("TextButton") then
+            local text = object.Text or ""
+            local lower = string.lower(text)
+            local objectName = string.lower(object.Name or "")
+            local current, total = string.match(lower, "wave%s*(%d+)%s*/%s*(%d+)")
+            if not current then
+                current = string.match(lower, "wave%s*(%d+)")
+            end
+            -- Accept a bare "N / M" only when the UI object's name suggests it is a wave counter.
+            if not current and string.find(objectName, "wave", 1, true) then
+                current, total = string.match(lower, "(%d+)%s*/%s*(%d+)")
+            end
+            current, total = tonumber(current), tonumber(total)
+            if current and current > 0 and current < 10000
+            and (total == nil or (total >= current and total < 10000)) then
+                return current, total
+            end
+        end
+    end
+    return nil, nil
+end
+
+local function readAutoSkip()
+    for _, object in ipairs(PlayerGui:GetDescendants()) do
+        if object:IsA("TextLabel") or object:IsA("TextButton") then
+            local text = string.lower(object.Text or "")
+            if string.find(text, "auto", 1, true) and string.find(text, "skip", 1, true) then
+                if string.find(text, "off", 1, true) or string.find(text, "disabled", 1, true) then
+                    return "OFF"
+                elseif string.find(text, "on", 1, true) or string.find(text, "enabled", 1, true) then
+                    return "ON"
+                end
+                -- No inference from button color: unknown is safer than a false reading.
+                return "UNKNOWN"
+            end
+        end
+    end
+    return "UNKNOWN"
+end
+
+local function readEnemyCountAndBoss()
+    local enemyCount, bossName = nil, nil
+    for _, object in ipairs(PlayerGui:GetDescendants()) do
+        if object:IsA("TextLabel") or object:IsA("TextButton") then
+            local raw = object.Text or ""
+            local lower = string.lower(raw)
+            local number = string.match(lower, "enemies?%s*[:%-]?%s*(%d+)")
+                or string.match(lower, "(%d+)%s+enemies?")
+            if number then enemyCount = tonumber(number) end
+            if string.find(lower, "boss", 1, true) then
+                if #raw > 0 and #raw < 70 then bossName = raw end
+            end
+        end
+    end
+    return enemyCount, bossName
+end
+
+local function waveMonitorStep()
+    local wave, total = readWaveCounter()
+    local skip = readAutoSkip()
+    local enemies, boss = readEnemyCountAndBoss()
+
+    if skip ~= state.lastSkip then
+        state.lastSkip = skip
+        skipValue.Text = "AUTO-SKIP: " .. skip
+        skipValue.TextColor3 = skip == "ON" and GREEN or (skip == "OFF" and WHITE or AMBER)
+        state.lastSkipChangeAt = os.clock() - state.sessionStartedAt
+        skipTimeValue.Text = "LAST AUTO-SKIP CHANGE: " ..
+            clockText(state.lastSkipChangeAt) .. "  (" .. os.date("%H:%M:%S") .. ")"
+        addWaveLog("Auto-Skip state changed to " .. skip ..
+            " at session " .. clockText(state.lastSkipChangeAt))
+    end
+
+    if wave then
+        waveValue.Text = "WAVE: " .. tostring(wave) .. " / " .. tostring(total or "?")
+        waveSub.Text = "Visible counter detected."
+        waveStatus.Text = "STATUS: WAVE COUNTER FOUND"
+        if state.lastWave == nil then
+            state.lastWave = wave
+            state.lastTotal = total
+            state.waveStartedAt = os.clock()
+            addWaveLog("Tracking began at wave " .. wave)
+        elseif wave ~= state.lastWave then
+            local interval = os.clock() - (state.waveStartedAt or os.clock())
+            intervalValue.Text = "LAST WAVE INTERVAL: " .. clockText(interval)
+            addWaveLog("Wave " .. tostring(state.lastWave) .. " -> " .. tostring(wave) ..
+                " | interval " .. clockText(interval) .. " | Auto-Skip " .. state.lastSkip)
+            state.lastWave = wave
+            state.lastTotal = total
+            state.waveStartedAt = os.clock()
+        end
+    else
+        waveValue.Text = "WAVE: -- / --"
+        waveSub.Text = "Counter not found in visible UI."
+        waveStatus.Text = "STATUS: WAVE LABEL NOT FOUND"
+    end
+
+    state.lastEnemyCount = enemies
+    local bossText = boss or "Not detected"
+    enemyValue.Text = "ENEMIES: " .. (enemies and tostring(enemies) or "UNKNOWN") ..
+        "  |  BOSS: " .. bossText
+
+    if enemies ~= nil and enemies ~= state.lastLoggedEnemy then
+        state.lastLoggedEnemy = enemies
+        addWaveLog("Visible enemy count changed to " .. tostring(enemies))
+    end
+    if boss and boss ~= state.lastBossSignature then
+        state.lastBossSignature = boss
+        addWaveLog("Boss indicator detected: " .. boss)
+    elseif not boss then
+        state.lastBossSignature = nil
+    end
+end
+
+
+--// INFO PAGE
+local infoPage = makePage("INFO")
+label(infoPage, "ALIEN GAMBIT V4", UDim2.new(1, -8, 0, 30),
+    UDim2.fromOffset(4, 8), 17, GREEN)
+label(infoPage, "Made by: ALIEN GAMBIT", UDim2.new(1, -8, 0, 24),
+    UDim2.fromOffset(4, 48), 12, WHITE)
+label(infoPage, "Development partner: ChatGPT", UDim2.new(1, -8, 0, 24),
+    UDim2.fromOffset(4, 76), 12, WHITE)
+label(infoPage, "Android-first interface | Delta-oriented test build",
+    UDim2.new(1, -8, 0, 24), UDim2.fromOffset(4, 112), 9, MUTED)
+label(infoPage, "Macro playback is visual-only. Game actions are not automated.",
+    UDim2.new(1, -8, 0, 42), UDim2.fromOffset(4, 144), 9, MUTED)
+
+-- Capture a world tap only after arming a macro action.
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed or not state.captureArmed or not state.recording then return end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1
+    and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    local screenPos = Vector2.new(input.Position.X, input.Position.Y)
+    local panelPos = main.AbsolutePosition
+    local panelSize = main.AbsoluteSize
+    local insidePanel = screenPos.X >= panelPos.X and screenPos.X <= panelPos.X + panelSize.X
+        and screenPos.Y >= panelPos.Y and screenPos.Y <= panelPos.Y + panelSize.Y
+    if insidePanel then return end
+    local point = makeWorldPoint(screenPos)
+    if point then
+        addMacroEvent(state.selectedAction, point)
+        refreshRecLog()
+    else
+        notify("No world surface found at that tap. Try another point.")
+    end
+end)
+
+-- Main loops: keep lightweight and stop cleanly when the GUI closes.
+task.spawn(function()
+    while state.running and gui.Parent do
+        refreshRecorder()
+        task.wait(0.5)
+    end
+end)
+
+task.spawn(function()
+    while state.running and gui.Parent do
+        local ok, err = pcall(waveMonitorStep)
+        if not ok then
+            waveStatus.Text = "STATUS: SCAN ERROR"
+            waveStatus.TextColor3 = RED
+            warn("[ALIEN GAMBIT] Wave monitor error: " .. tostring(err))
+        end
+        renderWaveLog()
+        task.wait(1.0)
+    end
+end)
+
+showPage("RECORDER")
+refreshRecorder()
+refreshRecLog()
+notify("ALIEN GAMBIT V4 loaded. Read-only intelligence; macro playback is visual only.")
+print("ALIEN GAMBIT V4 loaded | units=" .. #UNITS .. " | maps=" .. #MAPS)
