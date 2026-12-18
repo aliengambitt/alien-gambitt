@@ -1,0 +1,520 @@
+--[[
+ALIEN GAMBIT V1 - Recorder / Replay Tester
+Target: Roblox Garden Tower Defense
+Environment: Delta / executor environment with filesystem support
+
+V1 PURPOSE
+- Manually record Place / Upgrade / Sell / Note events.
+- Capture the current mouse/touch world position when recording an event.
+- Store elapsed time and a simple action log.
+- Save, load, and delete named strategies as JSON.
+- Replay recorded positions as LOCAL visual waypoint markers only.
+
+IMPORTANT
+- This V1 DOES NOT place, upgrade, or sell units automatically.
+- It does not call game remotes or guess game-specific APIs.
+- Replay is visual/timed only. Use it to inspect a recorded strategy.
+- The initial build uses a simple tap/click-to-capture workflow. Test in a
+  private/low-risk session first. Executor filesystem APIs vary by version.
+
+Filesystem folder:
+  AlienGambit/strategies.json
+]]
+
+repeat task.wait() until game:IsLoaded()
+
+local Players = game:GetService("Players")
+local UserInputService = game:GetService("UserInputService")
+local HttpService = game:GetService("HttpService")
+local RunService = game:GetService("RunService")
+
+local LocalPlayer = Players.LocalPlayer
+local PlayerGui = LocalPlayer:WaitForChild("PlayerGui")
+
+local ROOT = "AlienGambit"
+local DATA_FILE = ROOT .. "/strategies.json"
+
+local function hasFileAPI()
+    return type(writefile) == "function"
+        and type(readfile) == "function"
+        and type(isfile) == "function"
+        and type(makefolder) == "function"
+end
+
+local function ensureFolder()
+    if type(isfolder) == "function" then
+        if not isfolder(ROOT) then makefolder(ROOT) end
+    else
+        pcall(makefolder, ROOT)
+    end
+end
+
+local function notify(message)
+    pcall(function()
+        game:GetService("StarterGui"):SetCore("SendNotification", {
+            Title = "ALIEN GAMBIT V1",
+            Text = tostring(message),
+            Duration = 3
+        })
+    end)
+end
+
+local function getCamera()
+    return workspace.CurrentCamera
+end
+
+local function getWorldPoint(screenPosition)
+    local camera = getCamera()
+    if not camera then return nil end
+
+    local ray = camera:ViewportPointToRay(screenPosition.X, screenPosition.Y)
+    local params = RaycastParams.new()
+    params.FilterType = Enum.RaycastFilterType.Exclude
+    if LocalPlayer.Character then
+        params.FilterDescendantsInstances = { LocalPlayer.Character }
+    end
+
+    local result = workspace:Raycast(ray.Origin, ray.Direction * 2000, params)
+    if result then return result.Position end
+    return nil
+end
+
+local function round(n)
+    return math.floor(n * 100 + 0.5) / 100
+end
+
+local state = {
+    recording = false,
+    replaying = false,
+    startedAt = 0,
+    strategyName = "MyStrategy",
+    events = {},
+    log = {},
+    replayMarkers = {},
+    replaySpeed = 1,
+    selectedAction = "Place",
+    saved = {}
+}
+
+local function elapsed()
+    if not state.recording then return 0 end
+    return math.max(0, os.clock() - state.startedAt)
+end
+
+local function addLog(text)
+    local stamp = string.format("%.1fs", elapsed())
+    table.insert(state.log, 1, "[" .. stamp .. "] " .. text)
+    while #state.log > 30 do table.remove(state.log) end
+end
+
+local function clearMarkers()
+    for _, marker in ipairs(state.replayMarkers) do
+        pcall(function() marker:Destroy() end)
+    end
+    table.clear(state.replayMarkers)
+end
+
+local old = PlayerGui:FindFirstChild("AlienGambitV1")
+if old then old:Destroy() end
+
+local gui = Instance.new("ScreenGui")
+gui.Name = "AlienGambitV1"
+gui.ResetOnSpawn = false
+gui.IgnoreGuiInset = false
+gui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+gui.Parent = PlayerGui
+
+local main = Instance.new("Frame")
+main.Name = "Main"
+main.Size = UDim2.fromOffset(310, 420)
+main.Position = UDim2.new(0, 20, 0.25, 0)
+main.BackgroundColor3 = Color3.fromRGB(18, 20, 29)
+main.BorderSizePixel = 0
+main.Parent = gui
+
+local mainCorner = Instance.new("UICorner")
+mainCorner.CornerRadius = UDim.new(0, 10)
+mainCorner.Parent = main
+
+local stroke = Instance.new("UIStroke")
+stroke.Color = Color3.fromRGB(104, 255, 117)
+stroke.Thickness = 1.4
+stroke.Parent = main
+
+local function makeLabel(parent, text, size, position, textSize)
+    local label = Instance.new("TextLabel")
+    label.BackgroundTransparency = 1
+    label.Size = size
+    label.Position = position
+    label.Font = Enum.Font.Gotham
+    label.Text = text
+    label.TextSize = textSize or 13
+    label.TextColor3 = Color3.fromRGB(230, 235, 245)
+    label.TextXAlignment = Enum.TextXAlignment.Left
+    label.Parent = parent
+    return label
+end
+
+local header = Instance.new("Frame")
+header.Size = UDim2.new(1, 0, 0, 38)
+header.BackgroundColor3 = Color3.fromRGB(27, 32, 43)
+header.BorderSizePixel = 0
+header.Parent = main
+Instance.new("UICorner", header).CornerRadius = UDim.new(0, 10)
+
+makeLabel(header, "ALIEN GAMBIT  //  V1", UDim2.new(1, -85, 1, 0),
+    UDim2.fromOffset(12, 0), 14)
+
+local close = Instance.new("TextButton")
+close.Size = UDim2.fromOffset(30, 26)
+close.Position = UDim2.new(1, -38, 0, 6)
+close.BackgroundColor3 = Color3.fromRGB(115, 45, 65)
+close.Text = "X"
+close.TextColor3 = Color3.new(1, 1, 1)
+close.Font = Enum.Font.GothamBold
+close.TextSize = 13
+close.Parent = header
+Instance.new("UICorner", close).CornerRadius = UDim.new(0, 6)
+close.MouseButton1Click:Connect(function()
+    state.replaying = false
+    state.recording = false
+    clearMarkers()
+    gui:Destroy()
+end)
+
+-- Drag support (mouse and touch).
+do
+    local dragging, dragInput, dragStart, startPos
+    header.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = main.Position
+            input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                end
+            end)
+        end
+    end)
+    header.InputChanged:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseMovement
+        or input.UserInputType == Enum.UserInputType.Touch then
+            dragInput = input
+        end
+    end)
+    UserInputService.InputChanged:Connect(function(input)
+        if dragging and input == dragInput then
+            local delta = input.Position - dragStart
+            main.Position = UDim2.new(startPos.X.Scale, startPos.X.Offset + delta.X,
+                startPos.Y.Scale, startPos.Y.Offset + delta.Y)
+        end
+    end)
+end
+
+local status = makeLabel(main, "Status: IDLE", UDim2.new(1, -20, 0, 22),
+    UDim2.fromOffset(12, 45), 12)
+local countLabel = makeLabel(main, "Recorded events: 0", UDim2.new(1, -20, 0, 20),
+    UDim2.fromOffset(12, 67), 11)
+
+local function refresh()
+    status.Text = "Status: " .. (state.replaying and "REPLAYING (VISUAL)" or
+        (state.recording and "RECORDING" or "IDLE"))
+    countLabel.Text = "Recorded events: " .. tostring(#state.events)
+end
+
+local function makeButton(text, x, y, w, callback, color)
+    local button = Instance.new("TextButton")
+    button.Size = UDim2.fromOffset(w, 32)
+    button.Position = UDim2.fromOffset(x, y)
+    button.BackgroundColor3 = color or Color3.fromRGB(43, 53, 68)
+    button.BorderSizePixel = 0
+    button.Text = text
+    button.TextColor3 = Color3.fromRGB(245, 248, 255)
+    button.Font = Enum.Font.GothamSemibold
+    button.TextSize = 12
+    button.AutoButtonColor = true
+    button.Parent = main
+    Instance.new("UICorner", button).CornerRadius = UDim.new(0, 6)
+    button.Activated:Connect(callback)
+    return button
+end
+
+local function addEvent(action, point)
+    if not state.recording then
+        notify("Start recording first.")
+        return
+    end
+
+    local event = {
+        action = action,
+        time = round(elapsed()),
+        x = point and round(point.X) or nil,
+        y = point and round(point.Y) or nil,
+        z = point and round(point.Z) or nil
+    }
+    table.insert(state.events, event)
+    addLog(action .. (point and " @ " .. string.format("%.1f, %.1f, %.1f",
+        point.X, point.Y, point.Z) or " (no position)"))
+    refresh()
+end
+
+local captureMode = false
+local function armCapture(action)
+    if not state.recording then
+        notify("Start recording first.")
+        return
+    end
+    state.selectedAction = action
+    captureMode = true
+    notify("Tap/click the map to record: " .. action)
+end
+
+makeButton("START RECORDING", 12, 96, 138, function()
+    if state.replaying then return end
+    state.events = {}
+    state.log = {}
+    state.startedAt = os.clock()
+    state.recording = true
+    addLog("Recording started")
+    refresh()
+end, Color3.fromRGB(30, 115, 70))
+
+makeButton("STOP RECORDING", 160, 96, 138, function()
+    state.recording = false
+    addLog("Recording stopped")
+    refresh()
+end, Color3.fromRGB(125, 65, 65))
+
+makeLabel(main, "MANUAL EVENT MARKERS", UDim2.new(1, -20, 0, 18),
+    UDim2.fromOffset(12, 136), 11)
+
+makeButton("PLACE", 12, 158, 88, function() armCapture("Place") end)
+makeButton("UPGRADE", 110, 158, 88, function() armCapture("Upgrade") end)
+makeButton("SELL", 208, 158, 90, function() armCapture("Sell") end)
+makeButton("NOTE", 12, 196, 88, function() armCapture("Note") end)
+
+makeLabel(main, "STRATEGY NAME", UDim2.new(1, -20, 0, 18),
+    UDim2.fromOffset(110, 203), 10)
+
+local nameBox = Instance.new("TextBox")
+nameBox.Size = UDim2.fromOffset(178, 27)
+nameBox.Position = UDim2.fromOffset(110, 220)
+nameBox.BackgroundColor3 = Color3.fromRGB(31, 37, 49)
+nameBox.TextColor3 = Color3.fromRGB(255, 255, 255)
+nameBox.PlaceholderText = "MyStrategy"
+nameBox.Text = state.strategyName
+nameBox.ClearTextOnFocus = false
+nameBox.Font = Enum.Font.Gotham
+nameBox.TextSize = 11
+nameBox.Parent = main
+Instance.new("UICorner", nameBox).CornerRadius = UDim.new(0, 5)
+nameBox.FocusLost:Connect(function()
+    if nameBox.Text:gsub("%s+", "") ~= "" then
+        state.strategyName = nameBox.Text
+    end
+end)
+
+local function loadDatabase()
+    if not hasFileAPI() then
+        notify("Filesystem API unavailable in this executor.")
+        return {}
+    end
+    ensureFolder()
+    if not isfile(DATA_FILE) then return {} end
+    local ok, decoded = pcall(function()
+        return HttpService:JSONDecode(readfile(DATA_FILE))
+    end)
+    if ok and type(decoded) == "table" then return decoded end
+    notify("Save file unreadable; starting with an empty list.")
+    return {}
+end
+
+local function saveDatabase(db)
+    if not hasFileAPI() then
+        notify("Filesystem API unavailable in this executor.")
+        return false
+    end
+    ensureFolder()
+    local ok, err = pcall(function()
+        writefile(DATA_FILE, HttpService:JSONEncode(db))
+    end)
+    if not ok then
+        notify("Save failed: " .. tostring(err))
+        return false
+    end
+    return true
+end
+
+makeButton("SAVE", 12, 258, 88, function()
+    if #state.events == 0 then
+        notify("Nothing to save yet.")
+        return
+    end
+    local db = loadDatabase()
+    db[state.strategyName] = {
+        version = 1,
+        savedAt = os.date("!%Y-%m-%dT%H:%M:%SZ"),
+        events = state.events
+    }
+    if saveDatabase(db) then notify("Saved: " .. state.strategyName) end
+end, Color3.fromRGB(45, 95, 130))
+
+makeButton("LOAD", 110, 258, 88, function()
+    local db = loadDatabase()
+    local entry = db[state.strategyName]
+    if type(entry) ~= "table" or type(entry.events) ~= "table" then
+        notify("Strategy not found: " .. state.strategyName)
+        return
+    end
+    state.events = entry.events
+    state.recording = false
+    addLog("Loaded " .. state.strategyName)
+    refresh()
+    notify("Loaded " .. state.strategyName)
+end, Color3.fromRGB(45, 95, 130))
+
+makeButton("DELETE", 208, 258, 90, function()
+    local db = loadDatabase()
+    if db[state.strategyName] == nil then
+        notify("Strategy not found.")
+        return
+    end
+    db[state.strategyName] = nil
+    if saveDatabase(db) then notify("Deleted: " .. state.strategyName) end
+end, Color3.fromRGB(115, 65, 65))
+
+makeLabel(main, "REPLAY SPEED", UDim2.new(1, -20, 0, 18),
+    UDim2.fromOffset(12, 299), 10)
+
+local speedButton
+speedButton = makeButton("1.0x  (tap to change)", 110, 294, 188, function()
+    local speeds = {0.5, 1, 1.5, 2}
+    local index = 1
+    for i, v in ipairs(speeds) do
+        if v == state.replaySpeed then index = i end
+    end
+    state.replaySpeed = speeds[index % #speeds + 1]
+    speedButton.Text = tostring(state.replaySpeed) .. "x  (tap to change)"
+end)
+
+local function makeMarker(position, labelText)
+    local marker = Instance.new("Part")
+    marker.Name = "AGV1_Waypoint"
+    marker.Shape = Enum.PartType.Ball
+    marker.Size = Vector3.new(1.2, 1.2, 1.2)
+    marker.Anchored = true
+    marker.CanCollide = false
+    marker.CanTouch = false
+    marker.CanQuery = false
+    marker.Material = Enum.Material.Neon
+    marker.Color = Color3.fromRGB(120, 255, 130)
+    marker.Transparency = 0.15
+    marker.Position = position + Vector3.new(0, 1.5, 0)
+    marker.Parent = workspace
+
+    local billboard = Instance.new("BillboardGui")
+    billboard.Size = UDim2.fromOffset(120, 30)
+    billboard.StudsOffset = Vector3.new(0, 1.2, 0)
+    billboard.AlwaysOnTop = true
+    billboard.Parent = marker
+    local label = Instance.new("TextLabel")
+    label.Size = UDim2.fromScale(1, 1)
+    label.BackgroundTransparency = 1
+    label.Text = labelText
+    label.TextColor3 = Color3.new(1, 1, 1)
+    label.TextStrokeTransparency = 0.2
+    label.Font = Enum.Font.GothamBold
+    label.TextSize = 12
+    label.Parent = billboard
+    table.insert(state.replayMarkers, marker)
+end
+
+local function stopReplay()
+    state.replaying = false
+    clearMarkers()
+    refresh()
+end
+
+makeButton("START VISUAL REPLAY", 12, 330, 180, function()
+    if state.recording or state.replaying then
+        notify("Stop recording/replay first.")
+        return
+    end
+    if #state.events == 0 then
+        notify("No events to replay.")
+        return
+    end
+
+    state.replaying = true
+    refresh()
+    task.spawn(function()
+        local previousTime = 0
+        for index, event in ipairs(state.events) do
+            if not state.replaying then break end
+            local eventTime = tonumber(event.time) or previousTime
+            local waitTime = math.max(0, (eventTime - previousTime) / state.replaySpeed)
+            task.wait(waitTime)
+            if not state.replaying then break end
+
+            if type(event.x) == "number" and type(event.y) == "number"
+            and type(event.z) == "number" then
+                makeMarker(Vector3.new(event.x, event.y, event.z),
+                    tostring(index) .. "  " .. tostring(event.action))
+            end
+            previousTime = eventTime
+        end
+        if state.replaying then
+            notify("Visual replay finished.")
+            stopReplay()
+        end
+    end)
+end, Color3.fromRGB(70, 85, 135))
+
+makeButton("EMERGENCY STOP / CLEAR", 202, 330, 96, function()
+    state.recording = false
+    state.replaying = false
+    clearMarkers()
+    addLog("Emergency stop")
+    refresh()
+    notify("Stopped and cleared markers.")
+end, Color3.fromRGB(145, 55, 55))
+
+makeLabel(main, "ACTION LOG", UDim2.new(1, -20, 0, 18),
+    UDim2.fromOffset(12, 370), 10)
+
+local logLabel = makeLabel(main, "Ready. Start recording, then tap an event.", 
+    UDim2.new(1, -24, 0, 38), UDim2.fromOffset(12, 388), 10)
+logLabel.TextYAlignment = Enum.TextYAlignment.Top
+logLabel.TextWrapped = true
+
+-- Keep the log display current without a separate polling loop.
+local oldAddLog = addLog
+addLog = function(message)
+    oldAddLog(message)
+    if logLabel and logLabel.Parent then
+        logLabel.Text = table.concat(state.log, "\n")
+    end
+end
+
+-- Capture the map tap after the user selects an action button.
+local function screenPointFromInput(input)
+    return Vector2.new(input.Position.X, input.Position.Y)
+end
+
+UserInputService.InputBegan:Connect(function(input, processed)
+    if processed or not captureMode or not state.recording then return end
+    if input.UserInputType ~= Enum.UserInputType.MouseButton1
+    and input.UserInputType ~= Enum.UserInputType.Touch then return end
+    local point = getWorldPoint(screenPointFromInput(input))
+    if point then
+        addEvent(state.selectedAction, point)
+        notify(state.selectedAction .. " recorded at tapped position.")
+        captureMode = false
+        captureHint.Text = "ARM TAP CAPTURE: OFF"
+    end
+end)
+
+refresh()
+notify("V1 loaded. Recorder only; replay shows markers, not game actions.")
